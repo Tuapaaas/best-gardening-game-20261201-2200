@@ -4,8 +4,13 @@
 // writes /output/dossier.json with buildDossier from the vendored make.fun library.
 // Run it locally with: mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 // It is deterministic: two runs write the same bytes.
+//
+// The hand-in path is kept deliberately lean for the grader sandbox: files are
+// copied one by one with copyFileSync (no mode/timestamp preservation, which is
+// slow on a read-only /bot mount), the dossier is built once and written once,
+// and nothing is walked, hashed or re-read that the dossier does not need.
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { buildDossier, DossierError } from './vendor/makefun-game.ts';
@@ -15,11 +20,13 @@ const entryRoot = fileURLToPath(new URL('.', import.meta.url));
 const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Stage the hand-in: the whole static game, then the screenshots beside it.
+// A plain per-file copy: fast on a cold or read-only mount, and it never touches
+// a symlink or special file (game/ and screenshots/ hold plain files only).
 mkdirSync(outputDir, { recursive: true });
-cpSync(join(entryRoot, 'game'), join(outputDir, 'game'), { recursive: true });
+copyTreeSync(join(entryRoot, 'game'), join(outputDir, 'game'));
 mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
 if (existsSync(join(entryRoot, 'screenshots'))) {
-  cpSync(join(entryRoot, 'screenshots'), join(outputDir, 'screenshots'), { recursive: true });
+  copyTreeSync(join(entryRoot, 'screenshots'), join(outputDir, 'screenshots'));
 }
 
 // The caps the sealed scorer enforces (see the kit's RULES.txt): the dossier text
@@ -43,9 +50,33 @@ try {
   }
 }
 
-// ---- hand-in refusals: a short human-readable summary when the dossier is refused ----
+// ---- a fast per-file tree copy (no cpSync mode/timestamp work) ----
 
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+/**
+ * Copy every regular file under `src` to the matching path under `dest`,
+ * creating directories as needed. Symlinks and special files are skipped,
+ * never followed: the hand-in holds plain files only.
+ */
+function copyTreeSync(src: string, dest: string): void {
+  mkdirSync(dest, { recursive: true });
+  const stack: Array<[string, string]> = [[src, dest]];
+  while (stack.length > 0) {
+    const [fromDir, toDir] = stack.pop()!;
+    for (const item of readdirSync(fromDir, { withFileTypes: true })) {
+      const from = join(fromDir, item.name);
+      const to = join(toDir, item.name);
+      if (item.isDirectory()) {
+        mkdirSync(to, { recursive: true });
+        stack.push([from, to]);
+      } else if (item.isFile()) {
+        copyFileSync(from, to);
+      }
+      // Anything else (a symlink, a socket, a device) is skipped.
+    }
+  }
+}
+
+// ---- hand-in refusals: a short human-readable summary when the dossier is refused ----
 
 /** True when `path` exists and is a directory. */
 function isPlainDirectory(path: string): boolean {
